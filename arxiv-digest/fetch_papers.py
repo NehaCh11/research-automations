@@ -25,7 +25,17 @@ from pathlib import Path
 
 API_URL = "https://export.arxiv.org/api/query"
 ATOM = "{http://www.w3.org/2005/Atom}"
-USER_AGENT = "daily-automations-arxiv-digest/1.0"
+USER_AGENT = (
+    "research-automations-arxiv-digest/1.1 "
+    "(+https://github.com/NehaCh11/research-automations)"
+)
+
+# Codes worth waiting out rather than giving up on. 403 belongs here even
+# though it usually means "never": arXiv also answers 403 when it is shedding
+# load from a shared address, and a GitHub runner is always on a shared
+# address. On 2026-12-02 all seven topics got 403 within a third of a second
+# each, and the same queries worked the next morning.
+RETRY_CODES = (403, 429, 500, 502, 503, 504)
 
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "config.json"
@@ -82,13 +92,13 @@ def http_get(url: str, retries: int = 4, timeout: int = 60) -> bytes:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return response.read()
         except urllib.error.HTTPError as exc:
-            if attempt == retries or exc.code not in (429, 500, 502, 503, 504):
+            if attempt == retries or exc.code not in RETRY_CODES:
                 raise
             retry_after = exc.headers.get("Retry-After") if exc.headers else None
             try:
                 wait = int(retry_after)
             except (TypeError, ValueError):
-                wait = 20 * attempt
+                wait = (45 if exc.code == 403 else 20) * attempt
             print(
                 "  ! HTTP %s from arXiv; waiting %ss" % (exc.code, wait),
                 file=sys.stderr,
@@ -103,15 +113,20 @@ def http_get(url: str, retries: int = 4, timeout: int = 60) -> bytes:
     raise RuntimeError("unreachable")
 
 
-def build_query(phrases: list, since: datetime, until: datetime) -> str:
+def build_query(phrases: list, since: datetime, until: datetime, field: str = "all") -> str:
     """Phrase search, bounded to a submission window.
 
     The date range is part of the query rather than a filter applied to the
     results: an unbounded phrase search sorted by submission date is slow enough
     on arXiv's side to time out, and it would also spend the result budget on
     papers too old to report.
+
+    `field` is an arXiv search prefix, `all` by default. A topic sets it to `ti`
+    when its phrases are only specific in a title: "data leakage" searched over
+    abstracts pulls in the security sense of the words, which is how an Android
+    malware paper landed under evaluation pitfalls.
     """
-    joined = " OR ".join('all:"%s"' % phrase for phrase in phrases)
+    joined = " OR ".join('%s:"%s"' % (field, phrase) for phrase in phrases)
     window = "submittedDate:[%s TO %s]" % (
         since.strftime("%Y%m%d%H%M"),
         until.strftime("%Y%m%d%H%M"),
@@ -172,7 +187,9 @@ def collect(config: dict, seen: set, lookback_days: int):
     for index, topic in enumerate(topics):
         label = topic["label"]
         params = {
-            "search_query": build_query(topic["phrases"], cutoff, now),
+            "search_query": build_query(
+                topic["phrases"], cutoff, now, topic.get("field", "all")
+            ),
             "start": 0,
             "max_results": config.get("max_results_per_query", 25),
             "sortBy": "submittedDate",

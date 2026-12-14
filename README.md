@@ -30,6 +30,33 @@ Automations for ordinary life rather than for the thesis live in [daily-automati
 - **Degrade, don't crash.** A scheduled job that loses one query should still
   deliver the rest and say what it missed.
 
+## What has gone wrong so far
+
+Kept here rather than quietly fixed, because the failures are the interesting
+part. Both of these were caught from the Actions run history, and the digests
+they lost were recovered by the next day's run on their own, because the lookback
+window is wider than a day and the dedup state is only committed on success.
+
+**Two workflows racing for the same branch** (2026-12-07). `citation-watch`
+built its digest, committed it, and had the push rejected as non-fast-forward:
+`arxiv-digest` had pushed to `main` while it was still running. A `concurrency`
+group only serialises a workflow against itself, so it did nothing here. The
+commit step now rebases onto whatever arrived and retries, up to five times.
+Neither workflow ever touches the other's files, so the rebase cannot conflict.
+
+**arXiv answering 403 to the runner** (2026-12-02). All seven topic queries were
+refused inside a third of a second each, and the same queries worked the next
+morning, so this was load shedding against a shared address rather than a real
+refusal. The retry policy treated 403 as permanent and gave up instantly. It is
+now waited out like a 429, with a longer backoff, since an address-level block
+outlasts a short one.
+
+**Scheduled runs are late, by hours.** GitHub treats cron on a public repo as a
+hint. These two are set for 06:43 and 07:17 UTC and have actually started
+anywhere from 03:31 to 23:54, and one day in eighteen was skipped outright.
+Nothing here depends on the hour, so this is left alone rather than worked
+around. It is worth knowing before putting anything time-critical on Actions.
+
 ## Layout
 
 ```

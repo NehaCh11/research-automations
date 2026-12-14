@@ -23,9 +23,14 @@ concurrency:
 jobs:
   digest:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Check out the repository
         uses: actions/checkout@v5
+        with:
+          # The commit step rebases when the sibling workflow pushes first, and
+          # rebasing a depth-1 clone onto a moved remote is unreliable.
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -51,10 +56,26 @@ jobs:
           git add arxiv-digest/digests arxiv-digest/state
           if git diff --staged --quiet; then
             echo "Nothing new to commit."
-          else
-            git commit -m "arxiv-digest: $(date -u +%Y-%m-%d)"
-            git push
+            exit 0
           fi
+          git commit -m "arxiv-digest: $(date -u +%Y-%m-%d)"
+          # The sibling workflow in this repo commits to the same branch, and
+          # GitHub starts the two close enough together that they overlap: on
+          # 2026-12-07 this push was rejected as non-fast-forward and the day's
+          # digest was thrown away. The concurrency group above only serialises
+          # a workflow against itself, so the race has to be handled here.
+          # Nothing is ever edited in both workflows, so a rebase cannot conflict.
+          for attempt in 1 2 3 4 5; do
+            if git push; then
+              echo "Pushed on attempt $attempt."
+              exit 0
+            fi
+            echo "Push rejected on attempt $attempt; rebasing onto origin/main."
+            git pull --rebase --autostash origin main || exit 1
+            sleep $((attempt * 5))
+          done
+          echo "Still could not push after 5 attempts." >&2
+          exit 1
 
       - name: Summary
         run: |

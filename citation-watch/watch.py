@@ -28,7 +28,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 API_URL = "https://api.openalex.org/works"
-USER_AGENT = "research-automations-citation-watch/1.0"
+USER_AGENT = (
+    "research-automations-citation-watch/1.1 "
+    "(+https://github.com/NehaCh11/research-automations)"
+)
+
+# See the note in arxiv-digest/fetch_papers.py: a 403 from a shared address
+# is often load shedding, not a verdict, so it is worth waiting out.
+RETRY_CODES = (403, 429, 500, 502, 503, 504)
 
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "config.json"
@@ -98,13 +105,13 @@ def http_get(url: str, retries: int = 4, timeout: int = 45) -> dict:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            if attempt == retries or exc.code not in (429, 500, 502, 503, 504):
+            if attempt == retries or exc.code not in RETRY_CODES:
                 raise
             retry_after = exc.headers.get("Retry-After") if exc.headers else None
             try:
                 wait = int(retry_after)
             except (TypeError, ValueError):
-                wait = 20 * attempt
+                wait = (45 if exc.code == 403 else 20) * attempt
             print("  ! HTTP %s; waiting %ss" % (exc.code, wait), file=sys.stderr)
             time.sleep(wait)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
